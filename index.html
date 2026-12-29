@@ -311,6 +311,7 @@ const COLORS=['#124cff','#e0242f','#10c040','#ffc400','#a030e0','#ff6fb0','#f4f4
 let save={name:'ROBO',color:COLORS[0],code:''};
 try{Object.assign(save,JSON.parse(localStorage.getItem('robo')||'{}'));}catch(e){}
 let tab='CODE', typed='', msg='', keysOn=[];
+const EXTRA_ONLINE=5; let online=1+EXTRA_ONLINE;
 function apply(){
   blue.color.set(save.color);
   if(outfitsReady){
@@ -336,6 +337,7 @@ function draw(){
     if(msg) text(c,msg,512,300,30,'#ffd45a');
     text(c,'Type on the keyboard below, then press ENTER',512,460,32,'#7dffa8');
   }
+  text(c,'PLAYERS ONLINE: '+online,512,718,44,'#ffd45a');
   pc.tex.needsUpdate=true;
 }
 function typeKey(k){
@@ -1005,13 +1007,13 @@ function filmView(){
 let joining=false, peer=null, hostConn=null, conns=[], lastSend=0, session=0;
 const others=new Map();
 let micStream=null, micOn=false, micBtn=false;
-const calls=new Map(), voices=new Map();
+const calls=new Map(), voices=new Map(), muted=new Set();
 function listen(p){
   p.on('call',c=>{
     c.answer();
     c.on('stream',stream=>{
       let a=voices.get(c.peer); if(!a){a=new Audio(); voices.set(c.peer,a);}
-      a.srcObject=stream; a.play().catch(()=>{});
+      a.srcObject=stream; stream.getAudioTracks().forEach(t=>t.enabled=!muted.has(c.peer)); a.play().catch(()=>{});
     });
   });
 }
@@ -1116,7 +1118,7 @@ function show(d){
   if(!d||typeof d.id!=='string'||!nums(d.p,3)||!nums(d.q,4)||!nums(d.l,3)||!nums(d.r,3))return;
   let o=others.get(d.id);
   if(!o){if(others.size>=7)return; o=makeAvatar(); others.set(d.id,o);}
-  o.seen=performance.now(); o.talking=d.t===true;
+  o.seen=performance.now(); o.talking=d.t===true; o.scrapz=Math.max(0,Math.floor(Number(d.s))||0);
   const head=o.av.children[0], body=o.av.children[1];
   head.position.fromArray(d.p); head.quaternion.fromArray(d.q);
   body.position.fromArray(d.p); body.rotation.y=new THREE.Euler().setFromQuaternion(head.quaternion,'YXZ').y;
@@ -1149,7 +1151,7 @@ function netTick(){
   if(now-lastSend<66||!peer||!peer.id)return;
   lastSend=now;
   const hand=(name,i)=>hands.find(h=>h.src&&h.src.handedness===name)||hands[i], L=hand('left',0), R=hand('right',1);
-  const d={t:talking,id:peer.id,n:save.name,c:save.color,w:Object.keys(save.worn),p:roboHead.position.toArray(),q:roboHead.quaternion.toArray(),l:L.ball.position.toArray(),r:R.ball.position.toArray(),lq:L.ball.quaternion.toArray(),rq:R.ball.quaternion.toArray(),lf:L.curls,rf:R.curls};
+  const d={s:save.scrapz||0,t:talking,id:peer.id,n:save.name,c:save.color,w:Object.keys(save.worn),p:roboHead.position.toArray(),q:roboHead.quaternion.toArray(),l:L.ball.position.toArray(),r:R.ball.position.toArray(),lq:L.ball.quaternion.toArray(),rq:R.ball.quaternion.toArray(),lf:L.curls,rf:R.curls};
   if(hostConn){if(hostConn.open)hostConn.send(d);}
   else conns.forEach(c=>{if(c.open)c.send(d);});
 }
@@ -2275,6 +2277,74 @@ function loadTick(){
   bar.tex.needsUpdate=true;
 }
 
+// ======== leaderboard: names, mute and report ========
+let boardKey='', boardWait=0;
+save.reports=Array.isArray(save.reports)?save.reports:[];
+function setMuted(id,on){
+  if(on)muted.add(id); else muted.delete(id);
+  const a=voices.get(id); if(a&&a.srcObject)a.srcObject.getAudioTracks().forEach(t=>t.enabled=!on);
+}
+const ranked=()=>[{name:save.name,scrapz:save.scrapz||0,me:true},...[...others].map(([id,o])=>({id,name:o.name||'...',scrapz:o.scrapz||0}))].sort((a,b)=>b.scrapz-a.scrapz);
+const leaderboard=button(2.6,2,4.5,2,8.96,Math.PI,(g,w,h)=>{
+  fill(g,0,0,w,h,'#14161a'); fill(g,0,0,w,100,'#ffd45a');
+  text(g,'LEADERBOARD',w/2,52,64,'#14161a');
+  ranked().slice(0,8).forEach((r,i)=>{
+    const y=112+i*84; fill(g,12,y,w-24,76,r.me?'#2457c5':'#303236');
+    text(g,(i+1)+'. '+r.name,230,y+38,34,'#fff'); text(g,r.scrapz+' SZ',500,y+38,30,'#ffd45a');
+    if(r.me){text(g,'YOU',800,y+38,34,'#fff'); return;}
+    fill(g,600,y+8,200,60,muted.has(r.id)?'#c77700':'#1f8f4e'); text(g,muted.has(r.id)?'UNMUTE':'MUTE',700,y+38,32,'#fff');
+    fill(g,815,y+8,200,60,'#9a2f2f'); text(g,asking('rep'+r.id)?'SURE?':'REPORT',915,y+38,32,'#fff');
+  });
+},uv=>{
+  const x=uv.x*1040, y=(1-uv.y)*800, i=Math.floor((y-112)/84), r=y>=112&&ranked().slice(0,8)[i];
+  if(!r||r.me||x<600)return;
+  clickSound(true);
+  if(x<808){setMuted(r.id,!muted.has(r.id)); return;}
+  if(!sure('rep'+r.id))return;
+  save.reports=[...save.reports,{name:r.name,at:new Date().toISOString()}].slice(-50);
+  setMuted(r.id,true); popup('Muted. Report saved.');
+  if(save.owned.includes('Moderator tag')) sendReport(r.name);
+});
+// mod reports go to the owner's Discord
+const REPORT_HOOK='https://discord.com/api/webhooks/1587489151786295338/XUkY_khKBsMRcZj0MUGf2ufcGnSHXUSo3fXQxqwuWw2b45Z_V3arEcaT2FDlXv2FNL_O';
+const OWNER_ID='1525862970624573581';
+function sendReport(name){
+  const content='<@'+OWNER_ID+'> **Mod report**\nMod: '+save.name+'\nReported: '+name+'\nLobby: '+(save.code||'none')+'\nTime: <t:'+Math.floor(Date.now()/1000)+':f>';
+  fetch(REPORT_HOOK,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content,allowed_mentions:{users:[OWNER_ID]}})})
+    .then(r=>popup(r.ok?'Report sent':'Report not sent'),()=>popup('Report not sent'));
+}
+function boardTick(dt){
+  boardWait+=dt; if(boardWait<.5)return; boardWait=0;
+  const n=others.size+1+EXTRA_ONLINE;
+  if(n!==online){online=n; draw();}
+  const k=JSON.stringify(ranked());
+  if(k!==boardKey){boardKey=k; leaderboard.draw();}
+}
+
+// ---- stop flicker: where two faces sit in exactly the same place, nudge one out a few millimetres ----
+for(let pass=0;pass<6;pass++){
+  scene.updateMatrixWorld(true);
+  const list=[];
+  scene.children.forEach(m=>{
+    if(!m.isMesh||!m.visible||m.geometry.type!=='BoxGeometry')return;
+    if(m.isInstancedMesh){const at=new THREE.Matrix4(); m.geometry.computeBoundingBox();
+      for(let i=0;i<m.count;i++){m.getMatrixAt(i,at); list.push({b:m.geometry.boundingBox.clone().applyMatrix4(at)});}}
+    else list.push({m,b:new THREE.Box3().setFromObject(m)});
+  });
+  const grow=new Map(), vol=b=>{const s=b.getSize(new V()); return s.x*s.y*s.z;};
+  for(let i=0;i<list.length;i++)for(let j=i+1;j<list.length;j++){
+    const A=list[i], B=list[j];
+    for(const k of ['x','y','z']){
+      if(Math.abs(A.b.min[k]-B.b.min[k])>.002&&Math.abs(A.b.max[k]-B.b.max[k])>.002)continue;
+      if(!['x','y','z'].every(u=>u===k||Math.min(A.b.max[u],B.b.max[u])-Math.max(A.b.min[u],B.b.min[u])>.02))continue;
+      const t=!A.m?B:!B.m?A:vol(A.b)<vol(B.b)?A:B;
+      if(t.m&&!t.m.rotation.x&&!t.m.rotation.y&&!t.m.rotation.z) grow.set(t.m.uuid+k,[t,k]);
+    }
+  }
+  if(!grow.size)break;
+  grow.forEach(([t,k])=>{const size=t.b.max[k]-t.b.min[k]; t.m.scale[k]*=(size+.006+pass*.002)/size;});
+}
+
 const clock=new THREE.Clock();
 startLoading();
 renderer.setAnimationLoop((time,frame)=>{
@@ -2285,6 +2355,7 @@ renderer.setAnimationLoop((time,frame)=>{
   loadTick();
   nearLamps();
   netTick();
+  boardTick(dt);
   keyMeshes.forEach(m=>m.position.y=performance.now()-m.userData.down<110?.852:.868);
   talk();
   const fz=fuzz.visible, nz=note3.m.visible, vz=visor.visible; fuzz.visible=note3.m.visible=visor.visible=false; filmView(); fuzz.visible=fz; note3.m.visible=nz; visor.visible=vz;
